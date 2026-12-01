@@ -17,7 +17,7 @@ from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
-start=time.time()
+start=time.monotonic()
 
 
 def beijing_time():
@@ -32,10 +32,21 @@ url=r'https://www.boc.cn/sourcedb/whpj/'
 
 
 ###############################
-try:
-    df=pd.read_csv(r'Formal Art/send.csv',encoding='utf16')
-except:
-    pass
+df = pd.read_csv(r'Formal Art/send.csv', encoding='utf16')
+if df.empty or not {'发布日期', '现汇卖出价'}.issubset(df.columns):
+    raise RuntimeError('Missing or invalid historical CSV')
+df['发布日期'] = pd.to_datetime(df['发布日期'], errors='raise', format='mixed')
+if df['发布日期'].isna().any():
+    raise RuntimeError('Missing historical timestamp')
+df = df.drop_duplicates(['发布日期']).sort_values('发布日期')
+latest_price = float(df.iloc[-1]['现汇卖出价'])
+price = latest_price
+
+def persist_history(frame):
+    output = frame.drop_duplicates(['发布日期']).sort_values('发布日期')
+    output.to_csv('SEND.csv.tmp', index=False, encoding='utf16')
+    os.replace('SEND.csv.tmp', 'SEND.csv')
+
 #################################
 
 from smtplib import SMTP_SSL
@@ -48,8 +59,13 @@ import time
 
 
 def sendmail(receive_mail,title=None,sendtime=None):
+    global mailflag
     send_usr = '782568799@qq.com'  # 发件人
-    send_pwd =r"pwogffqqirxabfaf"#'svkjzmjipaczbehc'#'pdnfrwfijoewbeff'#'BUQRRQFPUANBCWMY' # 授权码，邮箱设置
+    send_pwd = os.environ.get('SMTP_PASSWORD', '')
+    if not send_pwd:
+        print('SMTP_PASSWORD not configured; email skipped', flush=True)
+        mailflag = False
+        return
     receive = receive_mail#'782568799@qq.com'  # 接收者
     content = '发送于{}<p><a href="{}">GBPCNY-中国银行现价动态</a></p>'.format(beijing_time(),url)
     #content 内容设置
@@ -77,13 +93,12 @@ def sendmail(receive_mail,title=None,sendtime=None):
     msg.attach(msgimage)
     msg.attach(MIMEText(html_img,'html','utf-8'))  # 添加到邮件正文
     try:
-        smtp = SMTP_SSL(email_server)  #指定邮箱服务器
+        smtp = SMTP_SSL(email_server, timeout=20)  #指定邮箱服务器
         smtp.ehlo(email_server)   # 部分邮箱需要
         smtp.login(send_usr,send_pwd)  # 登录邮箱
         smtp.sendmail(send_usr,receive,msg.as_string())  # 分别是发件人、收件人、格式
         smtp.quit()  # 结束服务
         print(receive_mail,'邮件发送成功,mailflag已经改成False!',beijing_time())
-        global mailflag
         mailflag=False
     except Exception as E:
         print('发送失败',E)
@@ -94,11 +109,19 @@ def sendmail(receive_mail,title=None,sendtime=None):
 count=0
 timelist=[]
 
-while time.time()-start < 20000 :
+now_cn = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+if now_cn.weekday() >= 5:
+    raise RuntimeError('Weekend in Beijing: collection stopped')
+weekend_cn = (now_cn + datetime.timedelta(days=5-now_cn.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+start = time.monotonic()
+deadline = start + min(19800, (weekend_cn-now_cn).total_seconds())
+persist_history(df)
+print('Collection deadline:', (now_cn + datetime.timedelta(seconds=deadline-start)).isoformat(), flush=True)
+while time.monotonic() < deadline:
     count+=1
     try:
         time.sleep(4)
-        r = urlopen(url)
+        r = urlopen(url, timeout=15)
         c = r.read()
         bs_obj = bs(c,"html")
         t = bs_obj.find_all("table")[1]
@@ -106,29 +129,30 @@ while time.time()-start < 20000 :
         all_tr.pop(0) 
         for r in all_tr:
             all_td = r.find_all("td")
-            if all_td[0].text in ("英镑"):
+            if all_td[0].text.strip() == "英镑":
                 price=float(all_td[3].text)
                 
                 print(price,end='.')
-                try:
-                    if len(df)>0:pass;
-                except Exception as NE:
-                    print(NE,'新建df.')    
-                    df=pd.DataFrame(dict(zip([i.text for i in t.find_all('th')],[i.text for i in all_td])),index=['test'])
-                if all_td[-2].text not in df['发布日期'].values:
-                    df=pd.concat([df,pd.DataFrame(dict(zip([i.text for i in t.find_all('th')],[i.text for i in all_td])),index=['test'])])
+                timestamp = pd.Timestamp(all_td[-2].text.strip())
+                if pd.isna(timestamp):
+                    raise ValueError('Empty bank timestamp')
+                if timestamp not in df['发布日期'].values:
+                    record = dict(zip([i.text for i in t.find_all('th')], [i.text for i in all_td]))
+                    record['发布日期'] = timestamp
+                    df = pd.concat([df, pd.DataFrame([record])], ignore_index=True)
+                    persist_history(df)
                     
 #                 print( all_td[-2].text ,'len=',len(df),end='\t')               
 
 #         print(time.ctime()[14:16],end='分.')
         
     except Exception as E:
-        print(134,E)
-        pass;
+        print(134,E, flush=True)
+        continue
     
-    df = df.apply(pd.to_numeric, errors='ignore')
+    df = df.assign(**{'现汇卖出价': pd.to_numeric(df['现汇卖出价'], errors='raise')})
     df=df.drop_duplicates(['发布日期'])
-    df['发布日期']=pd.to_datetime(df['发布日期'])
+    df['发布日期']=pd.to_datetime(df['发布日期'], errors='raise', format='mixed')
     df1=df.sort_values(by=['发布日期'],ascending=[True])#按值，降序排列
 
     df1=df.set_index(['发布日期'])
@@ -138,7 +162,7 @@ while time.time()-start < 20000 :
     def rise_warning(df):
         plt.close()
         print("\n\n插入功能：程序继续，发送邮件记录。")
-        df = df.apply(pd.to_numeric, errors='ignore')
+        df = df.assign(**{'现汇卖出价': pd.to_numeric(df['现汇卖出价'], errors='raise')})
         pd.to_numeric(df1['现汇卖出价']).plot()
         plt.scatter(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0],
                     pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),
@@ -154,8 +178,8 @@ while time.time()-start < 20000 :
         plt.title( '{}Lowest{} (UTC+8)'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]))
         sendtime=beijing_time().replace(":","_")
         plt.savefig(r'data_boc\{}.png'.format("SEND")) 
-        df=df.dropna(axis=1)   
-        df.to_csv(r'{}.csv'.format('SEND'),index=False,encoding="utf16")
+           
+        persist_history(df)
         try:
             for receive_mail in receive_list:
                 sendmail(receive_mail,"《GBP rised_{}》".format(price)+beijing_time(),sendtime=sendtime)
@@ -176,7 +200,7 @@ while time.time()-start < 20000 :
     if int(time.ctime()[14:16])%freq==0 and mailflag:
         plt.close()
         print("\n\nfreq达到，程序继续，发送邮件记录。")
-        df = df.apply(pd.to_numeric, errors='ignore')
+        df = df.assign(**{'现汇卖出价': pd.to_numeric(df['现汇卖出价'], errors='raise')})
 
         pd.to_numeric(df1['现汇卖出价']).plot()
         plt.scatter(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0],
@@ -192,8 +216,8 @@ while time.time()-start < 20000 :
         plt.title( '{}Lowest{} (UTC+8)'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]))
         sendtime=beijing_time().replace(":","_")
         plt.savefig(r'data_boc\{}.png'.format("SEND"))  
-        df=df.dropna(axis=1)
-        df.to_csv(r'{}.csv'.format('SEND'),index=False,encoding="utf16")
+        
+        persist_history(df)
         try:
             for receive_mail in receive_list:
                 sendmail(receive_mail,"《Github中行{}min日志_{}》".format(freq,price)+beijing_time())
@@ -203,9 +227,9 @@ while time.time()-start < 20000 :
         
     elif len(df)>limit:
         print("\n\nlimit超限，程序停止。发送邮件。")
-        df = df.apply(pd.to_numeric, errors='ignore')
+        df = df.assign(**{'现汇卖出价': pd.to_numeric(df['现汇卖出价'], errors='raise')})
         df=df.drop_duplicates(['发布日期'])
-        df['发布日期']=pd.to_datetime(df['发布日期'])
+        df['发布日期']=pd.to_datetime(df['发布日期'], errors='raise', format='mixed')
         df1=df.sort_values(by=['发布日期'],ascending=[True])#按值，降序排列
         
         df1=df.set_index(['发布日期'])
@@ -224,8 +248,8 @@ while time.time()-start < 20000 :
         plt.title( '{}Lowest{} (UTC+8)'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]))
         sendtime=beijing_time().replace(":","_")
         plt.savefig(r'data_boc\{}.png'.format("SEND"))    
-        df=df.dropna(axis=1)
-        df.to_csv(r'{}.csv'.format('SEND'),index=False,encoding="utf16")
+        
+        persist_history(df)
         try:
             for receive_mail in receive_list:
                 sendmail(receive_mail,"《Github中行{}min日志_{}》".format(freq,price)+beijing_time())
@@ -234,5 +258,10 @@ while time.time()-start < 20000 :
         break;
     else:continue;
 
-sendmail("782568799@qq.com","《终止提醒》")
-print("while结束（20000秒），自动终止。")
+persist_history(df)
+print('Final history saved:', len(df), 'rows', flush=True)
+try:
+    sendmail(receive_list[0], "《终止提醒》")
+except Exception as exc:
+    print('Final email could not be sent:', exc, flush=True)
+print("Collection finished (up to 19800 seconds).", flush=True)
