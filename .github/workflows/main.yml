@@ -1,12 +1,19 @@
+# name: Main Workflow No.1(Run & Upload)
+
+# on:
+#   push:
+#     branches:
+#       - main  # 分支 名称
+#   schedule:
+#     - cron: '3 */3 * * 0,1,2,3,4,5'  # UTC时间
+
+
 name: Main Workflow No.1(Run & Upload)
 
 on:
-  push:
-    branches:
-      - main  # 分支 名称
-  schedule:
-    - cron: '3 */3 * * 0,1,2,3,4,5'  # UTC时间
+  workflow_dispatch:
 
+  
 jobs:
 #   firstrun:
 #     runs-on: ubuntu-24.04
