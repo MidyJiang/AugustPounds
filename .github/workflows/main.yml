@@ -79,6 +79,21 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r req.txt
 
+      - name: Reconcile overlapping legacy snapshots once
+        if: steps.predecessor.outputs.run_id == '46765471361'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for id in 46632499595 46641818089 46703850226; do
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" -n 'Formal Art' -D "legacy/$id"
+            test -s "legacy/$id/send.csv"
+          done
+          python merge_legacy_history.py 'Formal Art/send.csv' \
+            legacy/46632499595/send.csv legacy/46641818089/send.csv \
+            legacy/46703850226/send.csv 'Formal Art/send.csv'
+
       - name: Collect for up to 5.5 hours
         timeout-minutes: 335
         env:
