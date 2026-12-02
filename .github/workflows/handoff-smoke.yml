@@ -4,7 +4,7 @@ run-name: Handoff smoke round ${{ inputs.round || '1' }}
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/handoff-smoke.yml']
+    paths: ['.github/augustpounds-smoke-start']
   workflow_dispatch:
     inputs:
       round:
@@ -44,7 +44,7 @@ jobs:
             2|3) test "$PRIOR" != 46703850226 ;;
             *) exit 1 ;;
           esac
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" | jq -e --arg round "$ROUND" '.status == "completed" and .conclusion == "success" and (if $round == "1" then .name == "Main Workflow No.1(Run & Upload)" else .name == "AugustPounds handoff smoke" and .display_title == ("Handoff smoke round " + (($round|tonumber)-1|tostring)) end)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" | jq -e --arg round "$ROUND" '.status == "completed" and .conclusion == "success" and (if $round == "1" then .name == "Main Workflow No.1(Run & Upload)" else .path == ".github/workflows/handoff-smoke.yml" and .display_title == ("Handoff smoke round " + (($round|tonumber)-1|tostring)) end)' >/dev/null
           echo "Round $ROUND; predecessor=$PRIOR"
       - name: Download exact predecessor artifact
         uses: actions/download-artifact@v5
