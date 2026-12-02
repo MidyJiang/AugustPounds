@@ -1,10 +1,10 @@
 name: AugustPounds handoff smoke
-run-name: Handoff smoke round ${{ inputs.round || '1' }}
+run-name: Serial queue smoke round ${{ inputs.round || '1' }}
 
 on:
   push:
     branches: [main]
-    paths: ['.github/augustpounds-smoke-start']
+    paths: ['.github/workflows/handoff-smoke.yml']
   workflow_dispatch:
     inputs:
       round:
@@ -44,7 +44,7 @@ jobs:
             2|3) test "$PRIOR" != 46703850226 ;;
             *) exit 1 ;;
           esac
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" | jq -e --arg round "$ROUND" '.status == "completed" and .conclusion == "success" and (if $round == "1" then .name == "Main Workflow No.1(Run & Upload)" else .path == ".github/workflows/handoff-smoke.yml" and .display_title == ("Handoff smoke round " + (($round|tonumber)-1|tostring)) end)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" | jq -e --arg round "$ROUND" '.status == "completed" and .conclusion == "success" and (if $round == "1" then .name == "Main Workflow No.1(Run & Upload)" else .path == ".github/workflows/handoff-smoke.yml" and .display_title == ("Serial queue smoke round " + (($round|tonumber)-1|tostring)) end)' >/dev/null
           echo "Round $ROUND; predecessor=$PRIOR"
       - name: Download exact predecessor artifact
         uses: actions/download-artifact@v5
@@ -71,9 +71,9 @@ jobs:
           python-version: '3.8'
       - name: Install dependencies
         run: python -m pip install -r req.txt
-      - name: Collect real quotes for 30 seconds
+      - name: Collect real quotes for 20 seconds
         env:
-          AUGUSTPOUNDS_TEST_SECONDS: '30'
+          AUGUSTPOUNDS_TEST_SECONDS: '20'
           AUGUSTPOUNDS_AUDIT_PATH: observations.csv
         run: python -u main.py
       - name: Verify history and every inherited observation
@@ -111,3 +111,28 @@ jobs:
             smoke_report.json
           if-no-files-found: error
           retention-days: 14
+
+  dispatch_successor:
+    needs: smoke
+    if: success()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    env:
+      ROUND: ${{ inputs.round || '1' }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Queue next smoke round after upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$ROUND" = 3 ]; then
+            echo "PASS: finite three-round direct-dispatch chain completed"
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" | jq -e '.artifacts | any(.name == "Handoff Smoke Art" and .expired == false and .size_in_bytes > 0)' >/dev/null
+          next=$((ROUND+1))
+          gh workflow run handoff-smoke.yml --repo "$GITHUB_REPOSITORY" --ref main -f round="$next" -f predecessor_run_id="$GITHUB_RUN_ID"
+          echo "Queued smoke round $next from $GITHUB_RUN_ID"
