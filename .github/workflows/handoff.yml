@@ -34,8 +34,11 @@ jobs:
           fi
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR/attempts/$ATTEMPT/jobs")
           if ! jq -e '[.jobs[].steps[]?] | any(.name == "Upload verified history" and .conclusion == "success")' <<< "$jobs" >/dev/null; then
-            echo "Legacy or unverified run; no automatic handoff"
-            exit 0
+            if [ "$PRIOR" != "46765471361" ]; then
+              echo "Legacy or unverified run; no automatic handoff"
+              exit 0
+            fi
+            echo "One-time migration: allow only the explicitly identified legacy run after success"
           fi
           artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR/artifacts")
           jq -e '.artifacts | any(.name == "Formal Art" and .expired == false and .size_in_bytes > 0)' <<< "$artifacts" >/dev/null

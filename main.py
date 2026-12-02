@@ -18,6 +18,12 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 start=time.monotonic()
+TEST_SECONDS = int(os.environ.get('AUGUSTPOUNDS_TEST_SECONDS', '0'))
+if TEST_SECONDS and not 1 <= TEST_SECONDS <= 600:
+    raise ValueError('Invalid smoke test duration')
+AUDIT_PATH = os.environ.get('AUGUSTPOUNDS_AUDIT_PATH')
+if TEST_SECONDS and not AUDIT_PATH:
+    raise ValueError('Smoke test requires independent audit path')
 
 
 def beijing_time():
@@ -60,6 +66,9 @@ import time
 
 def sendmail(receive_mail,title=None,sendtime=None):
     global mailflag
+    if TEST_SECONDS:
+        mailflag = False
+        return
     send_usr = '782568799@qq.com'  # 发件人
     send_pwd = os.environ.get('SMTP_PASSWORD', '')
     if not send_pwd:
@@ -114,7 +123,7 @@ if now_cn.weekday() >= 5:
     raise RuntimeError('Weekend in Beijing: collection stopped')
 weekend_cn = (now_cn + datetime.timedelta(days=5-now_cn.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 start = time.monotonic()
-deadline = start + min(19800, (weekend_cn-now_cn).total_seconds())
+deadline = start + min(TEST_SECONDS or 19800, (weekend_cn-now_cn).total_seconds())
 persist_history(df)
 print('Collection deadline:', (now_cn + datetime.timedelta(seconds=deadline-start)).isoformat(), flush=True)
 while time.monotonic() < deadline:
@@ -136,6 +145,16 @@ while time.monotonic() < deadline:
                 timestamp = pd.Timestamp(all_td[-2].text.strip())
                 if pd.isna(timestamp):
                     raise ValueError('Empty bank timestamp')
+                if AUDIT_PATH:
+                    import csv
+                    import uuid
+                    exists = os.path.exists(AUDIT_PATH)
+                    with open(AUDIT_PATH, 'a', encoding='utf-8', newline='') as audit:
+                        writer = csv.writer(audit)
+                        if not exists:
+                            writer.writerow(['observation_id', 'run_id', 'observed_at_utc', 'bank_timestamp', 'price'])
+                        writer.writerow([str(uuid.uuid4()), os.environ.get('GITHUB_RUN_ID', 'local'), datetime.datetime.now(datetime.timezone.utc).isoformat(), timestamp.isoformat(), price])
+                    print('OBSERVATION', timestamp.isoformat(), price, flush=True)
                 if timestamp not in df['发布日期'].values:
                     record = dict(zip([i.text for i in t.find_all('th')], [i.text for i in all_td]))
                     record['发布日期'] = timestamp
@@ -186,6 +205,9 @@ while time.monotonic() < deadline:
         except Exception as E:
             print(152,E)
        #######################################################
+    if TEST_SECONDS:
+        latest_price = price
+        continue
     if   price>latest_price:
         latest_price=price
         rise_warning(df)

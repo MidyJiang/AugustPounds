@@ -87,32 +87,7 @@ jobs:
 
       - name: Verify final CSV
         run: |
-          python - <<'PY'
-          import pandas as pd
-          import math
-          key, price = '发布日期', '现汇卖出价'
-          def load(path):
-              frame = pd.read_csv(path, encoding='utf16')
-              if frame.empty or not {key, price}.issubset(frame.columns):
-                  raise ValueError('Missing history or required columns: ' + path)
-              frame[key] = pd.to_datetime(frame[key], errors='raise', format='mixed')
-              if frame[key].isna().any():
-                  raise ValueError('Missing timestamps: ' + path)
-              return frame
-          old = load('Formal Art/send.csv').drop_duplicates(key).set_index(key)
-          new = load('SEND.csv')
-          if new[key].duplicated().any():
-              raise ValueError('Duplicate final timestamps')
-          new = new.set_index(key)
-          if not set(old.columns).issubset(new.columns):
-              raise ValueError('Historical columns lost')
-          if not old.index.isin(new.index).all():
-              raise ValueError('Historical timestamps lost')
-          for ts, value in old[price].items():
-              if not math.isclose(float(value), float(new.at[ts, price]), rel_tol=1e-12, abs_tol=1e-9):
-                  raise ValueError('Historical selling price changed: ' + str(ts))
-          print(f'History verified: {len(old)} -> {len(new)} rows; {len(new)-len(old)} new')
-          PY
+          python verify_history.py 'Formal Art/send.csv' SEND.csv
           cp SEND.csv send.csv
 
       - name: Upload verified history

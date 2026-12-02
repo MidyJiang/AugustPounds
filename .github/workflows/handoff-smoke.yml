@@ -1,0 +1,113 @@
+name: AugustPounds handoff smoke
+run-name: Handoff smoke round ${{ inputs.round || '1' }}
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/handoff-smoke.yml']
+  workflow_dispatch:
+    inputs:
+      round:
+        required: true
+        type: string
+      predecessor_run_id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: augustpounds-smoke-serial
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      ROUND: ${{ inputs.round || '1' }}
+      PRIOR: ${{ inputs.predecessor_run_id || '46703850226' }}
+    steps:
+      - name: Checkout exact test code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check predecessor completed successfully
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$ROUND" in
+            1) test "$PRIOR" = 46703850226 ;;
+            2|3) test "$PRIOR" != 46703850226 ;;
+            *) exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PRIOR" | jq -e --arg round "$ROUND" '.status == "completed" and .conclusion == "success" and (if $round == "1" then .name == "Main Workflow No.1(Run & Upload)" else .name == "AugustPounds handoff smoke" and .display_title == ("Handoff smoke round " + (($round|tonumber)-1|tostring)) end)' >/dev/null
+          echo "Round $ROUND; predecessor=$PRIOR"
+      - name: Download exact predecessor artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ inputs.round && inputs.round != '1' && 'Handoff Smoke Art' || 'Formal Art' }}
+          path: Formal Art
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ env.PRIOR }}
+      - name: Prepare isolated observation ledger
+        run: |
+          set -euo pipefail
+          test -s 'Formal Art/send.csv'
+          if [ "$ROUND" = 1 ]; then
+            printf 'observation_id,run_id,observed_at_utc,bank_timestamp,price\n' > 'Formal Art/observations.csv'
+          fi
+          test -s 'Formal Art/observations.csv'
+          cp 'Formal Art/observations.csv' observations.csv
+          echo "Inherited ledger:"
+          tail -n 10 observations.csv
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+      - name: Install dependencies
+        run: python -m pip install -r req.txt
+      - name: Collect real quotes for 30 seconds
+        env:
+          AUGUSTPOUNDS_TEST_SECONDS: '30'
+          AUGUSTPOUNDS_AUDIT_PATH: observations.csv
+        run: python -u main.py
+      - name: Verify history and every inherited observation
+        run: |
+          set -euo pipefail
+          python verify_history.py 'Formal Art/send.csv' SEND.csv --old-audit 'Formal Art/observations.csv' --new-audit observations.csv --run-id "$GITHUB_RUN_ID" --report smoke_report.json
+          cp SEND.csv send.csv
+      - name: Negative test rejects deleted or altered inherited observation
+        if: env.ROUND != '1'
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import pandas as pd
+          from verify_history import verify_audit
+          df = pd.read_csv('observations.csv', dtype=str)
+          for name, damaged in [('missing', df.iloc[1:].copy()), ('changed', df.copy())]:
+              if name == 'changed':
+                  damaged.loc[0, 'price'] = '0'
+              path = 'damaged_' + name + '.csv'
+              damaged.to_csv(path, index=False)
+              try:
+                  verify_audit('Formal Art/observations.csv', path, __import__('os').environ['GITHUB_RUN_ID'])
+              except ValueError as exc:
+                  print('PASS rejected', name, str(exc))
+              else:
+                  raise AssertionError('Failed to detect ' + name)
+          PY
+      - name: Upload isolated smoke artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Handoff Smoke Art
+          path: |
+            send.csv
+            observations.csv
+            smoke_report.json
+          if-no-files-found: error
+          retention-days: 14
