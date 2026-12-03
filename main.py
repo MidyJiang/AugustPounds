@@ -18,26 +18,13 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 start=time.monotonic()
-TEST_SECONDS = int(os.environ.get('AUGUSTPOUNDS_TEST_SECONDS', '0'))
-if TEST_SECONDS and not 1 <= TEST_SECONDS <= 600:
-    raise ValueError('Invalid smoke test duration')
-AUDIT_PATH = os.environ.get('AUGUSTPOUNDS_AUDIT_PATH')
-if TEST_SECONDS and not AUDIT_PATH:
-    raise ValueError('Smoke test requires independent audit path')
-
-
 def beijing_time():
     """Human-readable China Standard Time; never modifies CSV timestamps."""
     return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S (UTC+8)')
 warnings.filterwarnings('ignore')
 
-
-
-
 url=r'https://www.boc.cn/sourcedb/whpj/'
 
-
-###############################
 df = pd.read_csv(r'Formal Art/send.csv', encoding='utf16')
 if df.empty or not {'发布日期', '现汇卖出价'}.issubset(df.columns):
     raise RuntimeError('Missing or invalid historical CSV')
@@ -53,8 +40,6 @@ def persist_history(frame):
     output.to_csv('SEND.csv.tmp', index=False, encoding='utf16')
     os.replace('SEND.csv.tmp', 'SEND.csv')
 
-#################################
-
 from smtplib import SMTP_SSL
 from email.header import Header
 from email.mime.text import MIMEText
@@ -63,12 +48,8 @@ from email.mime.application import MIMEApplication
 from email.mime.image import MIMEImage
 import time
 
-
 def sendmail(receive_mail,title=None,sendtime=None):
     global mailflag
-    if TEST_SECONDS:
-        mailflag = False
-        return
     send_usr = '782568799@qq.com'  # 发件人
     send_pwd = os.environ.get('SMTP_PASSWORD', '')
     if not send_pwd:
@@ -77,17 +58,14 @@ def sendmail(receive_mail,title=None,sendtime=None):
         return
     receive = receive_mail#'782568799@qq.com'  # 接收者
     content = '发送于{}<p><a href="{}">GBPCNY-中国银行现价动态</a></p>'.format(beijing_time(),url)
-    #content 内容设置
     html_img = f'<p>{content}<br><img src="cid:image1"></br></p>' # html格式添加图片
     email_server = 'smtp.qq.com'
-
 
     msg = MIMEMultipart() # 构建主体
     msg['Subject'] = Header(title,'utf8')  # 邮件主题
     msg['From'] = "ForeX_Git <782568799@qq.com>" #send_usr  # 发件人
     msg['To'] = Header('midy','utf8') # 收件人--这里是昵称
     
-    # msg.attach(MIMEText(content,'html','utf-8'))  # 构建邮件正文,不能多次构造
     attchment = MIMEApplication(open(r'data_boc\{}.png'.format("SEND"),'rb').read()) # 文件
     attchment.add_header('Content-Disposition','attachment',filename=r'data_boc\{}.png'.format("SEND"))
     msg.attach(attchment)  # 添加附件到邮件
@@ -123,7 +101,7 @@ if now_cn.weekday() >= 5:
     raise RuntimeError('Weekend in Beijing: collection stopped')
 weekend_cn = (now_cn + datetime.timedelta(days=5-now_cn.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 start = time.monotonic()
-deadline = start + min(TEST_SECONDS or 19800, (weekend_cn-now_cn).total_seconds())
+deadline = start + min(19800, (weekend_cn-now_cn).total_seconds())
 persist_history(df)
 print('Collection deadline:', (now_cn + datetime.timedelta(seconds=deadline-start)).isoformat(), flush=True)
 while time.monotonic() < deadline:
@@ -145,25 +123,13 @@ while time.monotonic() < deadline:
                 timestamp = pd.Timestamp(all_td[-2].text.strip())
                 if pd.isna(timestamp):
                     raise ValueError('Empty bank timestamp')
-                if AUDIT_PATH:
-                    import csv
-                    import uuid
-                    exists = os.path.exists(AUDIT_PATH)
-                    with open(AUDIT_PATH, 'a', encoding='utf-8', newline='') as audit:
-                        writer = csv.writer(audit)
-                        if not exists:
-                            writer.writerow(['observation_id', 'run_id', 'observed_at_utc', 'bank_timestamp', 'price'])
-                        writer.writerow([str(uuid.uuid4()), os.environ.get('GITHUB_RUN_ID', 'local'), datetime.datetime.now(datetime.timezone.utc).isoformat(), timestamp.isoformat(), price])
-                    print('OBSERVATION', timestamp.isoformat(), price, flush=True)
                 if timestamp not in df['发布日期'].values:
                     record = dict(zip([i.text for i in t.find_all('th')], [i.text for i in all_td]))
                     record['发布日期'] = timestamp
                     df = pd.concat([df, pd.DataFrame([record])], ignore_index=True)
                     persist_history(df)
                     
-#                 print( all_td[-2].text ,'len=',len(df),end='\t')               
 
-#         print(time.ctime()[14:16],end='分.')
         
     except Exception as E:
         print(134,E, flush=True)
@@ -177,7 +143,6 @@ while time.monotonic() < deadline:
     df1=df.set_index(['发布日期'])
     df1.index=pd.to_datetime(df1.index)
     
-    #######################插入新增功能：涨价提醒###################
     def rise_warning(df):
         plt.close()
         print("\n\n插入功能：程序继续，发送邮件记录。")
@@ -188,9 +153,6 @@ while time.monotonic() < deadline:
                    color='r',marker='p')
         print(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0], '(UTC+8)', pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]))
         plt.xticks(rotation=30)
-#         plt.text(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0],
-#                     pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0])*.99985, 
-#                  '{}lowest{}'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]), ha='center')
         plt.grid()
     
         plt.xlabel("China Time (UTC+8)")
@@ -204,18 +166,11 @@ while time.monotonic() < deadline:
                 sendmail(receive_mail,"《GBP rised_{}》".format(price)+beijing_time(),sendtime=sendtime)
         except Exception as E:
             print(152,E)
-       #######################################################
-    if TEST_SECONDS:
-        latest_price = price
-        continue
     if   price>latest_price:
         latest_price=price
         rise_warning(df)
     elif price<latest_price:
         latest_price=price
-    # elif price==latest_price:
-    #     continue;
-    # # continue;
         
 
     if int(time.ctime()[14:16])%freq==1 and not mailflag:mailflag=True
@@ -230,9 +185,6 @@ while time.monotonic() < deadline:
                    color='r',marker='p')
         print(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0], '(UTC+8)', pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]))
         plt.xticks(rotation=30)
-#         plt.text(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0],
-#                     pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0])*.99985, 
-#                  '{}lowest{}'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]), ha='center')
         plt.grid()
         plt.xlabel("发布日期 (UTC+8)")
         plt.title( '{}Lowest{} (UTC+8)'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]))
@@ -262,9 +214,6 @@ while time.monotonic() < deadline:
                    color='r',marker='p')
         print(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0], '(UTC+8)', pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]))
         plt.xticks(rotation=30)
-#         plt.text(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0],
-#                     pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0])*.99985, 
-#                  '{}最低点{}'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]), ha='center')
         plt.grid()
         plt.xlabel("发布日期 (UTC+8)")
         plt.title( '{}Lowest{} (UTC+8)'.format(pd.to_numeric(df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].values[0]),df1[df1['现汇卖出价']==df1['现汇卖出价'].min()]['现汇卖出价'].index[0]))
